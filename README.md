@@ -52,7 +52,7 @@ Download `aptfleet_<version>_all.deb` from the
 [releases page](https://github.com/ironpinguin/aptfleet/releases) and install it:
 
 ```bash
-sudo apt install ./aptfleet_1.0.1_all.deb
+sudo apt install ./aptfleet_1.1.0_all.deb
 ```
 
 | Path | Content |
@@ -74,7 +74,7 @@ To build the package yourself, run `make package`. It uses
 not installed, and runs the tests first:
 
 ```bash
-make package                  # → dist/aptfleet_1.0.1_all.deb
+make package                  # → dist/aptfleet_1.1.0_all.deb
 make package VERSION=1.1.0    # different version
 ```
 

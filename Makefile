@@ -3,7 +3,7 @@
 # make test                  unit tests
 #
 # Built with nfpm; if it is not installed, it runs via Docker.
-VERSION ?= 1.0.1
+VERSION ?= 1.1.0
 export VERSION
 
 DIST := dist

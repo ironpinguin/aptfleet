@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
 ### Added
 - CVE ignore list (`ignore-cves.txt` in the config directory, or `--ignore-cves PATH`):
   listed CVEs are left out of the open vulnerabilities, the counts and the exit code,
@@ -46,6 +48,7 @@ First public release as a standalone project.
 - `aptfleet-mail`: cron wrapper that mails the report via sendmail or SMTP.
 - `.deb` package built with `make package`.
 
-[Unreleased]: https://github.com/ironpinguin/aptfleet/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/ironpinguin/aptfleet/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ironpinguin/aptfleet/releases/tag/v1.1.0
 [1.0.1]: https://github.com/ironpinguin/aptfleet/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ironpinguin/aptfleet/releases/tag/v1.0.0
