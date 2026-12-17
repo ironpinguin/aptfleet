@@ -31,7 +31,9 @@ aptfleet is plain Python 3 and Bash, with no dependencies beyond the standard li
 - Python ≥ 3.9, standard library only, no `pip install` needed
 - an `ssh` client with key-based login to the hosts. aptfleet uses `BatchMode=yes`, so it
   never asks for a password
-- internet access to `ubuntu.com`, `security-metadata.canonical.com` and `cisa.gov`.
+- internet access to `ubuntu.com`, `security-metadata.canonical.com` and `cisa.gov`
+  (if `cisa.gov` is unreachable, the KEV catalog is loaded from CISA's GitHub mirror
+  [cisagov/kev-data](https://github.com/cisagov/kev-data) via `raw.githubusercontent.com`).
   Without these sources the report still runs, with less information (see exit code 3)
 
 **On the hosts:**

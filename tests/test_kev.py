@@ -11,6 +11,7 @@ from kev import (
     CACHE_TTL_SECONDS,
     KevData,
     KevEntry,
+    fetch_kev,
     load_kev,
     parse_kev_json,
     recent_entries,
@@ -88,6 +89,40 @@ class KevTest(unittest.TestCase):
         self.cache.write_text("{broken")
         kev = load_kev(self.cache, fetch=lambda: self.sample, now=0.0)
         self.assertFalse(kev.stale)
+
+    def test_fetch_uses_primary_source_only_when_it_works(self):
+        calls = []
+
+        def fetch_url(url):
+            calls.append(url)
+            return self.sample
+
+        self.assertEqual(fetch_kev(urls=("primary", "mirror"), fetch_url=fetch_url), self.sample)
+        self.assertEqual(calls, ["primary"])
+
+    def test_fetch_falls_back_to_mirror_when_primary_is_unreachable(self):
+        calls = []
+
+        def fetch_url(url):
+            calls.append(url)
+            if url == "primary":
+                raise urllib.error.URLError("timed out")
+            return self.sample
+
+        self.assertEqual(fetch_kev(urls=("primary", "mirror"), fetch_url=fetch_url), self.sample)
+        self.assertEqual(calls, ["primary", "mirror"])
+
+    def test_fetch_falls_back_to_mirror_when_primary_returns_garbage(self):
+        answers = {"primary": {"error": "blocked"}, "mirror": self.sample}
+        self.assertEqual(fetch_kev(urls=("primary", "mirror"), fetch_url=answers.__getitem__), self.sample)
+
+    def test_fetch_raises_when_all_sources_fail(self):
+        def fetch_url(url):
+            raise urllib.error.URLError(url)
+
+        with self.assertRaises(urllib.error.URLError) as ctx:
+            fetch_kev(urls=("primary", "mirror"), fetch_url=fetch_url)
+        self.assertIn("mirror", str(ctx.exception))
 
     def test_recent_entries(self):
         kev = KevData(parse_kev_json(self.sample), 0.0, False)

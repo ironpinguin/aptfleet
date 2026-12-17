@@ -208,7 +208,7 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
     progress.step("Loading KEV list (CISA)")
     kev_data = kev_loader()
     if kev_data is None:
-        notices.append("KEV list unavailable (cisa.gov) – no KEV marking")
+        notices.append("KEV list unavailable (cisa.gov and GitHub mirror) – no KEV marking")
         incomplete = True
         kev_entries: dict = {}
     else:
