@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-17
+
 ### Changed
 - The KEV catalog falls back to CISA's GitHub mirror
   ([cisagov/kev-data](https://github.com/cisagov/kev-data)) when `cisa.gov` is
@@ -28,5 +30,6 @@ First public release as a standalone project.
 - `aptfleet-mail`: cron wrapper that mails the report via sendmail or SMTP.
 - `.deb` package built with `make package`.
 
-[Unreleased]: https://github.com/ironpinguin/aptfleet/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ironpinguin/aptfleet/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/ironpinguin/aptfleet/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ironpinguin/aptfleet/releases/tag/v1.0.0
