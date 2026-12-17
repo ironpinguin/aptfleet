@@ -1,6 +1,7 @@
 """Formats the host reports as terminal text; the public helpers are also used by render_html."""
 from __future__ import annotations
 
+import textwrap
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -332,6 +333,20 @@ def _kev_recent_lines(reports: list[HostReport], entries: list[KevEntry], days: 
     return lines
 
 
+def ignored_cve_labels(ignored_cves: list[str], kev: dict[str, KevEntry]) -> list[tuple[str, bool]]:
+    return [(cve_id, cve_id in kev) for cve_id in ignored_cves]
+
+
+def _ignored_lines(ignored_cves: list[str], kev: dict[str, KevEntry]) -> list[str]:
+    text = ", ".join(
+        f"{cve_id} (KEV)" if on_kev else cve_id for cve_id, on_kev in ignored_cve_labels(ignored_cves, kev)
+    )
+    lines = [f"Ignored CVEs ({len(ignored_cves)}, open but on the ignore list):"]
+    lines.extend(textwrap.wrap(text, width=100, initial_indent="  ", subsequent_indent="  ",
+                               break_long_words=False, break_on_hyphens=False))
+    return lines
+
+
 def render_report(
     reports: list[HostReport],
     cves: dict[str, CveInfo],
@@ -345,6 +360,7 @@ def render_report(
     kev_recent: list[KevEntry] | None = None,
     kev_recent_days: int = 7,
     notices: list[str] | None = None,
+    ignored_cves: list[str] | None = None,
 ) -> str:
     kev = kev or {}
     lines: list[str] = []
@@ -360,6 +376,9 @@ def render_report(
     lines.append("")
     if kev_recent is not None:
         lines.extend(_kev_recent_lines(reports, kev_recent, kev_recent_days))
+        lines.append("")
+    if ignored_cves:
+        lines.extend(_ignored_lines(ignored_cves, kev))
         lines.append("")
     if cve_lookup_failed:
         lines.append("Note: Some CVE priorities unavailable (Ubuntu security API unreachable).")

@@ -15,6 +15,8 @@ security information that matters for deciding what to patch first:
   update yet. Only CVEs on KEV or with priority `high`/`critical` are shown
   (source: Ubuntu OVAL data)
 - **Kernel:** outdated running kernels (reboot required) and superseded package versions
+- optionally an **ignore list:** CVEs you have accepted (e.g. kernel CVEs that Ubuntu
+  will not fix) are left out of the open vulnerabilities and only listed by number
 - optionally **new on KEV:** the CVEs most recently added to the KEV catalog
 
 It is agentless: hosts are only read, over one SSH session per host. The remote
@@ -60,7 +62,7 @@ sudo apt install ./aptfleet_1.0.1_all.deb
 | `/usr/lib/aptfleet/` | modules and `cron/aptfleet-mail.sh` |
 | `/etc/aptfleet/mail.env` | configuration of the mail wrapper (conffile, mode 0600) |
 | `/etc/cron.d/aptfleet` | cron job, **commented out** until `/etc/aptfleet/mail.env` is configured |
-| `/etc/aptfleet/` | optional `hosts.ini` and `ssh.conf` for checking hosts over SSH (see [Defaults](#3-defaults)) |
+| `/etc/aptfleet/` | optional `hosts.ini` and `ssh.conf` for checking hosts over SSH (see [Defaults](#3-defaults)), optional `ignore-cves.txt` (see [Ignoring CVEs](#ignoring-cves)) |
 
 Both files under `/etc` are conffiles: your changes survive package updates, and
 `apt purge aptfleet` removes them. The only dependencies are `python3` and `bash`.
@@ -121,6 +123,9 @@ Without `--user` and `--inventory`, aptfleet reads two files, the first one foun
 |---|---|
 | inventory | `~/.config/aptfleet/hosts.ini`, then `/etc/aptfleet/hosts.ini` |
 | SSH config | `~/.config/aptfleet/ssh.conf`, then `/etc/aptfleet/ssh.conf` |
+
+The [CVE ignore list](#ignoring-cves) `ignore-cves.txt` is looked up in the same two
+directories, in every mode (also with `--local` and `--user`).
 
 `~/.config` follows `$XDG_CONFIG_HOME` if set. A single call then checks all hosts:
 
@@ -212,6 +217,7 @@ aptfleet [options]
 | `--timeout SECONDS` | timeout per host (default 120) |
 | `--verbose` | show unparsable lines and packages not from Ubuntu (PPAs, third-party repositories) |
 | `--kev-recent [DAYS]` | list CVEs added to KEV in the last DAYS days (default 7) |
+| `--ignore-cves PATH` | CVE ignore list (see [Ignoring CVEs](#ignoring-cves)) |
 | `--html PATH` | also write the report as an HTML file (see [HTML report](#html-report)) |
 | `--no-progress` | no progress output on stderr (see below) |
 
@@ -275,10 +281,43 @@ Summary: 2 hosts, 5 updates, 3 security, 2 KEV fixes available, 1 open vulnerabi
 `KEV fix` is the number of updates that fix a KEV vulnerability. `not checked` means the
 vulnerability check was not possible for that host (the reason is in the host block).
 
+### Ignoring CVEs
+
+Some open vulnerabilities never get a fix, for example kernel CVEs that Ubuntu does not
+plan to patch in a release. To keep them from cluttering every report, list them in
+`~/.config/aptfleet/ignore-cves.txt` or `/etc/aptfleet/ignore-cves.txt` (the first one
+found), or pass a file with `--ignore-cves PATH`:
+
+```text
+# One CVE ID per line; everything after '#' is a comment.
+CVE-2023-1111   # kernel, Ubuntu: won't fix in jammy
+CVE-2024-22222
+```
+
+The list applies to all hosts:
+
+- Ignored CVEs are removed from "Open vulnerabilities" and from the counts in the
+  overview and the summary.
+- They do not affect the exit code, even if they are on the KEV list. So an ignored CVE
+  no longer triggers a mail from `aptfleet-mail`.
+- The report (terminal and HTML) gets a section "Ignored CVEs" with the ignored CVEs that would
+  otherwise have been shown on at least one host, with a `KEV` mark where it applies:
+
+  ```text
+  Ignored CVEs (2, open but on the ignore list):
+    CVE-2023-1111, CVE-2024-22222 (KEV)
+  ```
+
+  Entries of the file that match nothing in this run are not listed.
+- Pending updates are not affected: an update that fixes an ignored CVE still names it.
+
+Invalid lines are skipped with a note in the report. If a file given with
+`--ignore-cves` cannot be read, aptfleet exits with code 2.
+
 ### HTML report
 
 `--html PATH` also writes the report as an HTML file. The terminal output stays the same.
-`--security-only`, `--details` and `--kev-recent` apply to the file as well.
+`--security-only`, `--details`, `--kev-recent` and `--ignore-cves` apply to the file as well.
 
 - a single file: CSS is embedded, no JavaScript, no external resources, so it can be
   mailed or archived
@@ -329,8 +368,8 @@ For cron jobs and monitoring:
 | Code | Meaning |
 |---|---|
 | `0` | nothing urgent: no security updates, no open KEV vulnerability |
-| `1` | security updates are pending **or** an open KEV vulnerability without a fix exists |
-| `2` | at least one host unreachable, or a usage/inventory error |
+| `1` | security updates are pending **or** an open KEV vulnerability without a fix exists (unless it is on the [ignore list](#ignoring-cves)) |
+| `2` | at least one host unreachable, or a usage/inventory/ignore list error |
 | `3` | check incomplete: KEV list or Ubuntu vulnerability data unavailable, or host data missing |
 
 If several apply, 2 wins over 3, and 3 over 1.

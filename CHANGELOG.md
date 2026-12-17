@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- CVE ignore list (`ignore-cves.txt` in the config directory, or `--ignore-cves PATH`):
+  listed CVEs are left out of the open vulnerabilities, the counts and the exit code,
+  and the report names them in a separate "Ignored CVEs" section.
+
 ## [1.0.1] - 2026-12-17
 
 ### Changed

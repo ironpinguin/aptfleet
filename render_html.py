@@ -10,6 +10,7 @@ from parsing import HostReport, OpenVuln, PackageReport
 from render import (
     changelog_lines,
     host_summary,
+    ignored_cve_labels,
     kev_affected_hosts,
     open_vuln_rows,
     overview_rows,
@@ -253,6 +254,19 @@ def _kev_recent(reports: list[HostReport], entries: list[KevEntry], days: int) -
     return out
 
 
+def _ignored(ignored_cves: list[str], kev: dict[str, KevEntry]) -> list[str]:
+    items = ", ".join(
+        escape(cve_id) + (" " + _kev_badge() if on_kev else "")
+        for cve_id, on_kev in ignored_cve_labels(ignored_cves, kev)
+    )
+    return [
+        f'<section><h2>Ignored CVEs <span class="summary">— {len(ignored_cves)}, open but on the '
+        'ignore list</span></h2><div class="body">',
+        f'<p style="margin: 8px 12px">{items}</p>',
+        "</div></section>",
+    ]
+
+
 def render_html_report(
     reports: list[HostReport],
     cves: dict[str, CveInfo],
@@ -266,6 +280,7 @@ def render_html_report(
     kev_recent: list[KevEntry] | None = None,
     kev_recent_days: int = 7,
     notices: list[str] | None = None,
+    ignored_cves: list[str] | None = None,
 ) -> str:
     kev = kev or {}
     stamp = generated.strftime("%Y-%m-%d %H:%M")
@@ -282,6 +297,8 @@ def render_html_report(
         out.extend(_host_section(i, report, cves, kev, details, security_only, verbose))
     if kev_recent is not None:
         out.extend(_kev_recent(reports, kev_recent, kev_recent_days))
+    if ignored_cves:
+        out.extend(_ignored(ignored_cves, kev))
     hints = []
     if cve_lookup_failed:
         hints.append("Some CVE priorities unavailable (Ubuntu security API unreachable).")

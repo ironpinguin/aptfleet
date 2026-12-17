@@ -358,6 +358,26 @@ class RenderReportTest(unittest.TestCase):
         i = next(n for n, l in enumerate(lines) if l.startswith("━━ b"))
         self.assertEqual(lines[i - 1], "")
 
+    def test_ignored_cves_section_before_summary(self):
+        kev = {"CVE-2024-2222": KevEntry("CVE-2024-2222", "v", "p", "n", "2026-11-01")}
+        out = render_report([webserver()], CVES, kev=kev, ignored_cves=["CVE-2023-1111", "CVE-2024-2222"])
+        lines = out.splitlines()
+        i = lines.index("Ignored CVEs (2, open but on the ignore list):")
+        self.assertEqual(lines[i + 1], "  CVE-2023-1111, CVE-2024-2222 (KEV)")
+        self.assertTrue(lines[-1].startswith("Summary:"))
+
+    def test_ignored_cves_wrap_without_splitting_an_id(self):
+        ids = [f"CVE-2024-{n}" for n in range(10000, 10030)]
+        lines = render_report([webserver()], CVES, ignored_cves=ids).splitlines()
+        body = lines[lines.index("Ignored CVEs (30, open but on the ignore list):") + 1:]
+        body = body[:body.index("")]
+        self.assertGreater(len(body), 1)
+        self.assertTrue(all(len(line) <= 100 and line.startswith("  CVE-") for line in body))
+        self.assertEqual(", ".join(line.strip().rstrip(",") for line in body), ", ".join(ids))
+
+    def test_no_ignored_section_without_ignored_cves(self):
+        self.assertNotIn("Ignored CVEs", render_report([webserver()], CVES, ignored_cves=[]))
+
 
 if __name__ == "__main__":
     unittest.main()

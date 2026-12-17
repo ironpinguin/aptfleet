@@ -179,6 +179,13 @@ class RenderHtmlTest(unittest.TestCase):
         self.assertNotIn("garbage", render([r], {}))
         self.assertIn("garbage", render([r], {}, verbose=True))
 
+    def test_ignored_cves_section(self):
+        html = render([webserver()], kev={"CVE-2024-2222": KEV_ENTRY},
+                      ignored_cves=["CVE-2023-1111", "CVE-2024-2222"])
+        self.assertIn("Ignored CVEs", html)
+        self.assertIn('CVE-2023-1111, CVE-2024-2222 <span class="badge kev">KEV</span>', html)
+        self.assertNotIn("Ignored CVEs", render([webserver()]))
+
 
 if __name__ == "__main__":
     unittest.main()
