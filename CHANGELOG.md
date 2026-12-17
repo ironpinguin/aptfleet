@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The KEV catalog falls back to CISA's GitHub mirror
+  ([cisagov/kev-data](https://github.com/cisagov/kev-data)) when `cisa.gov` is
+  unreachable or returns an invalid feed. The timeout per source is now 15 s.
+
 ## [1.0.0] - 2026-11-17
 
 First public release as a standalone project.

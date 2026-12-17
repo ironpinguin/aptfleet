@@ -11,10 +11,15 @@ from pathlib import Path
 
 from cve_info import _default_ssl_context
 
-KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+# Tried in order: the original feed first, then CISA's official GitHub mirror, because
+# cisa.gov is at times unreachable or blocks automated clients.
+KEV_URLS = (
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json",
+)
 DEFAULT_CACHE_PATH = Path.home() / ".cache" / "aptfleet" / "kev.json"
 CACHE_TTL_SECONDS = 24 * 3600
-FETCH_TIMEOUT = 30
+FETCH_TIMEOUT = 15  # per source
 
 
 @dataclass
@@ -60,9 +65,24 @@ def parse_kev_json(data: dict) -> dict[str, KevEntry]:
     return entries
 
 
-def fetch_kev() -> dict:
-    with urllib.request.urlopen(KEV_URL, timeout=FETCH_TIMEOUT, context=_default_ssl_context()) as resp:
+def _fetch_url(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT, context=_default_ssl_context()) as resp:
         return json.load(resp)
+
+
+def fetch_kev(urls=KEV_URLS, fetch_url=_fetch_url) -> dict:
+    """Returns the feed from the first source that delivers a valid catalog.
+
+    If every source fails, the error of the last one is raised."""
+    last_error: Exception = ValueError("no KEV source configured")
+    for url in urls:
+        try:
+            data = fetch_url(url)
+            parse_kev_json(data)  # an error page or a truncated feed also triggers the fallback
+            return data
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            last_error = exc
+    raise last_error
 
 
 def _load_cache(path: Path) -> KevData | None:
