@@ -51,9 +51,9 @@ def open_vuln_report() -> HostReport:
     r.open_vulns = [
         OpenVuln("openssh", ["openssh-server"], "1:9.6p1-3ubuntu13.5", "CVE-2026-4711", "high", "no fix", True),
         OpenVuln("linux", ["linux-image-6.8.0-45-generic"], "6.8.0-45.45", "CVE-2026-0001", "critical",
-                 "no fix", False, is_kernel=True),
+                 "no fix", False, is_kernel=True, fix_state="none"),
         OpenVuln("linux", ["linux-image-6.8.0-45-generic"], "6.8.0-45.45", "CVE-2026-0002", "high",
-                 "no fix", False, is_kernel=True),
+                 "fix 6.8.0-50.51 installed, reboot needed", False, is_kernel=True, fix_state="reboot"),
     ]
     return r
 
@@ -147,19 +147,25 @@ class RenderHtmlTest(unittest.TestCase):
 
     def test_open_vulns_table_with_kernel_summary(self):
         out = render([open_vuln_report()], {})
-        self.assertIn("Open vulnerabilities (no fix available yet)", out)
+        self.assertIn("Open vulnerabilities", out)
         self.assertIn(">openssh-server<", out)
         self.assertIn("linux (kernel)", out)
         self.assertIn("2 CVEs (1 critical, 1 high)", out)
-        self.assertIn("no fix – list with --details", out)
+        self.assertIn("1 fixed in newer kernel (reboot), 1 without fix", out)
 
-    def test_open_vulns_details_list_each_kernel_cve(self):
+    def test_open_vulns_details_keep_kernel_summary(self):
         info = {"CVE-2026-4711": CveInfo("CVE-2026-4711", "high", "RCE in sshd.")}
         out = render([open_vuln_report()], info, details=True, kev={"CVE-2026-4711": KEV_SSH})
-        self.assertIn("CVE-2026-0001", out)
-        self.assertIn("CVE-2026-0002", out)
+        self.assertNotIn("CVE-2026-0001", out)
+        self.assertIn("2 CVEs (1 critical, 1 high)", out)
         self.assertIn("RCE in sshd.", out)
         self.assertIn("KEV: OpenSSH RCE (added 2026-11-09)", out)
+
+    def test_kernel_cves_lists_each_kernel_cve(self):
+        out = render([open_vuln_report()], {}, kernel_cves=True)
+        self.assertIn("CVE-2026-0001", out)
+        self.assertIn("CVE-2026-0002", out)
+        self.assertIn("fix 6.8.0-50.51 installed, reboot needed", out)
 
     def test_kev_recent_notices_and_summary(self):
         r = single("foo", ["jammy-security"], ["CVE-2026-4711"])
@@ -178,6 +184,13 @@ class RenderHtmlTest(unittest.TestCase):
         r = HostReport("h", unparsed=["garbage"])
         self.assertNotIn("garbage", render([r], {}))
         self.assertIn("garbage", render([r], {}, verbose=True))
+
+    def test_ignored_cves_section(self):
+        html = render([webserver()], kev={"CVE-2024-2222": KEV_ENTRY},
+                      ignored_cves=["CVE-2023-1111", "CVE-2024-2222"])
+        self.assertIn("Ignored CVEs", html)
+        self.assertIn('CVE-2023-1111, CVE-2024-2222 <span class="badge kev">KEV</span>', html)
+        self.assertNotIn("Ignored CVEs", render([webserver()]))
 
 
 if __name__ == "__main__":

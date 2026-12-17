@@ -10,13 +10,14 @@ import sys
 from pathlib import Path
 
 import cve_info
+import ignore
 import kev
 import oval
 import remote
 from kev import recent_entries
 from parsing import HostReport, build_host_report
 from progress import Progress
-from render import render_report
+from render import open_vuln_rows, render_report
 from render_html import render_html_report
 from vulns import find_open_vulns
 
@@ -32,6 +33,7 @@ def default_path(user: Path, system: Path) -> Path:
 
 INVENTORY = default_path(USER_CONFIG_DIR / "hosts.ini", SYSTEM_CONFIG_DIR / "hosts.ini")
 SSH_CONFIG = default_path(USER_CONFIG_DIR / "ssh.conf", SYSTEM_CONFIG_DIR / "ssh.conf")
+IGNORE_CVES = default_path(USER_CONFIG_DIR / "ignore-cves.txt", SYSTEM_CONFIG_DIR / "ignore-cves.txt")
 
 
 def read_inventory(path: Path) -> list[str]:
@@ -136,6 +138,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--kev-recent", nargs="?", const=7, type=_positive_days, default=None,
                         metavar="DAYS",
                         help="show CVEs recently added to CISA KEV (default without value: 7 days)")
+    parser.add_argument("--kernel-cves", action="store_true",
+                        help="list every open kernel CVE instead of one summary line per host")
+    parser.add_argument("--ignore-cves", type=Path, metavar="PATH",
+                        help="file with CVE IDs to leave out of the open vulnerabilities, one per "
+                        f"line, '#' starts a comment (default {IGNORE_CVES} if present)")
     parser.add_argument("--html", type=Path, metavar="PATH",
                         help="also write the report as an HTML file (self-contained, printable)")
     parser.add_argument("--no-progress", action="store_true",
@@ -155,6 +162,7 @@ def main(
     today: datetime.date | None = None,
     stdout=None,
     progress: Progress | None = None,
+    ignore_cves: Path = IGNORE_CVES,
 ) -> int:
     stdout = stdout or sys.stdout
     args = parse_args(argv)
@@ -162,13 +170,29 @@ def main(
         progress = Progress(sys.stderr, enabled=False if args.no_progress else None)
     try:
         return _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdout,
-                    progress)
+                    progress, ignore_cves)
     finally:
         progress.close()
 
 
 def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdout,
-         progress: Progress) -> int:
+         progress: Progress, ignore_cves: Path) -> int:
+    notices: list[str] = []
+    ignored: set[str] = set()
+    ignore_path = args.ignore_cves or (ignore_cves if ignore_cves.is_file() else None)
+    if ignore_path is not None:
+        try:
+            ignored, invalid = ignore.load_ignore_list(ignore_path)
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"Error: CVE ignore list not readable ({exc})", file=sys.stderr)
+            return 2
+        if invalid:
+            shown = ", ".join(invalid[:5]) + (", …" if len(invalid) > 5 else "")
+            notices.append(
+                f"CVE ignore list {ignore_path}: {len(invalid)} invalid "
+                f"{'entry' if len(invalid) == 1 else 'entries'} skipped ({shown})"
+            )
+
     if args.local:
         conflicts = [opt for opt, value in (("--host", args.host), ("--user", args.user),
                                             ("--inventory", args.inventory),
@@ -202,7 +226,6 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
     )
     reports = [build_host_report(r.host, r.raw_output, r.error) for r in results]
 
-    notices: list[str] = []
     incomplete = False
 
     progress.step("Loading KEV list (CISA)")
@@ -232,6 +255,7 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
             notices.append(
                 f"Ubuntu vulnerability data ({codename}) from {_format_date(data.fetched_at)}"
             )
+    ignored_found: set[str] = set()  # ignored CVEs that would otherwise be listed as open
     for report in checkable:
         data = oval_by_codename[report.codename]
         if data is None:
@@ -242,11 +266,18 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
         vulns = find_open_vulns(report, data.cves, kev_ids)
         if args.package:
             vulns = [v for v in vulns if set(v.binaries) & set(args.package)]
-        report.open_vulns = vulns
+        report.open_vulns = [v for v in vulns if v.cve_id not in ignored]
+        ignored_found.update(v.cve_id for v in vulns if v.cve_id in ignored)
 
     cve_ids = {cve for report in reports for p in report.packages for cve in p.cves}
     if args.details:
-        cve_ids |= {v.cve_id for report in reports for v in report.open_vulns}
+        # Kernel CVEs combined into a summary row show no details, so none are fetched.
+        cve_ids |= {
+            row.vuln.cve_id
+            for report in reports
+            for row in open_vuln_rows(report.open_vulns, args.kernel_cves)
+            if not row.summarized
+        }
     if cve_ids:
         progress.step(f"Fetching CVE info ({len(cve_ids)} CVEs)")
     cves, failed = lookup(cve_ids) if cve_ids else ({}, [])
@@ -266,6 +297,8 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
         kev=kev_entries,
         kev_recent=kev_recent,
         kev_recent_days=args.kev_recent if args.kev_recent is not None else 7,
+        ignored_cves=ignore.sort_cve_ids(ignored_found),
+        kernel_cves=args.kernel_cves,
         notices=notices,
     )
     progress.close()

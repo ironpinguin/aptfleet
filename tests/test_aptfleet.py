@@ -123,12 +123,14 @@ class MainTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.inventory = Path(self._tmp.name) / "inventory.ini"
         self.inventory.write_text(INVENTORY_TEXT)
+        self.ignore_file = Path(self._tmp.name) / "ignore-cves.txt"  # default location, absent
         self.run_calls = []
         self.lookup_calls = []
         self.users = []
         self.oval_calls = []
         self.progress_args = []
         self.locals = []
+        self.drop_security_updates = False
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -140,6 +142,11 @@ class MainTest(unittest.TestCase):
         self.run_calls.append((hosts, ssh_config, refresh, packages, timeout))
         self.users.append(user)
         raw = (FIXTURES / "remote_output.txt").read_text()
+        if self.drop_security_updates:
+            raw = "".join(
+                line for line in raw.splitlines(keepends=True)
+                if not ("-security" in line and "upgradable from" in line)
+            )
         return [
             HostResult(h, False, "ssh timeout after 120s", "") if h == "db1" else HostResult(h, True, None, raw)
             for h in hosts
@@ -168,6 +175,7 @@ class MainTest(unittest.TestCase):
             today=TODAY,
             stdout=out,
             progress=progress,
+            ignore_cves=self.ignore_file,
         )
         return code, out.getvalue()
 
@@ -285,6 +293,25 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.run_calls, [])
 
+    def kernel_oval(self) -> OvalData:
+        cves = {
+            f"CVE-2026-000{n}": OvalCve(f"CVE-2026-000{n}", "high", {}, {"linux": fixed})
+            for n, fixed in ((1, None), (2, None), (3, "6.8.0-50.51"))
+        }
+        return OvalData(cves, 0.0, False)
+
+    def test_kernel_cves_are_one_line_and_fetch_no_details(self):
+        _, out = self.run_main("--host", "web1", "--details", oval=self.kernel_oval())
+        line = next(ln for ln in out.splitlines() if "linux (kernel)" in ln)
+        self.assertIn("3 CVEs (3 high)", line)
+        self.assertTrue(line.endswith("1 fix not offered yet, 2 without fix"))
+        self.assertEqual(self.lookup_calls, [{"CVE-2025-9231", "CVE-2025-9232"}])
+
+    def test_kernel_cves_option_lists_and_fetches_each(self):
+        _, out = self.run_main("--host", "web1", "--details", "--kernel-cves", oval=self.kernel_oval())
+        self.assertEqual(sum("linux (kernel)" in ln for ln in out.splitlines()), 3)
+        self.assertIn("CVE-2026-0003", self.lookup_calls[0])
+
     def test_no_cves_skips_lookup(self):
         def run_all(hosts, *args, **kwargs):
             return [HostResult(h, True, None, "===SECTION upgradable===\n===END===\n") for h in hosts]
@@ -330,7 +357,7 @@ class MainTest(unittest.TestCase):
         code, out = self.run_main("--host", "web1")
         self.assertEqual(code, 1)
         self.assertIn("(high, KEV)", out)
-        self.assertIn("Open vulnerabilities (no fix available yet):", out)
+        self.assertIn("Open vulnerabilities:", out)
 
     def test_kev_unavailable_gives_3(self):
         code, out = self.run_main("--host", "web1", kev=None)
@@ -399,7 +426,63 @@ class MainTest(unittest.TestCase):
 
     def test_package_filter_limits_open_vulns(self):
         _, out = self.run_main("--host", "web1", "--package", "tzdata")
-        self.assertNotIn("Open vulnerabilities (no fix available yet):", out)
+        self.assertNotIn("Open vulnerabilities:", out)
+
+    def test_ignored_cve_moves_to_its_own_section(self):
+        self.ignore_file.write_text("# accepted\nCVE-2025-7000  # no fix planned\n")
+        _, out = self.run_main("--host", "web1")
+        self.assertNotIn("Open vulnerabilities:", out)
+        self.assertNotIn("open vulnerabilit", out)
+        self.assertIn("Ignored CVEs (1, open but on the ignore list):\n  CVE-2025-7000 (KEV)\n", out)
+
+    def test_ignored_kev_cve_does_not_set_exit_code(self):
+        self.drop_security_updates = True  # the open KEV vulnerability is the only finding
+        self.assertEqual(self.run_main("--host", "web1")[0], 1)
+        self.ignore_file.write_text("CVE-2025-7000\n")
+        code, out = self.run_main("--host", "web1")
+        self.assertEqual(code, 0)
+        self.assertIn("CVE-2025-7000 (KEV)", out)
+
+    def test_ignore_list_entries_that_match_nothing_are_not_shown(self):
+        self.ignore_file.write_text("CVE-2020-1234\n")
+        _, out = self.run_main("--host", "web1")
+        self.assertIn("Open vulnerabilities:", out)
+        self.assertNotIn("Ignored CVEs", out)
+
+    def test_ignored_cve_stays_visible_on_pending_updates(self):
+        self.ignore_file.write_text("CVE-2025-9232\n")
+        _, out = self.run_main("--host", "web1")
+        self.assertIn("CVE-2025-9232 (high, KEV)", out)
+        self.assertNotIn("Ignored CVEs", out)
+
+    def test_ignore_cves_option_overrides_default_file(self):
+        self.ignore_file.write_text("CVE-2020-1234\n")
+        other = Path(self._tmp.name) / "other.txt"
+        other.write_text("CVE-2025-7000\n")
+        _, out = self.run_main("--host", "web1", "--ignore-cves", str(other))
+        self.assertIn("Ignored CVEs (1", out)
+
+    def test_missing_explicit_ignore_file_returns_2_without_ssh(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_main("--ignore-cves", str(Path(self._tmp.name) / "missing.txt"))
+        self.assertEqual(code, 2)
+        self.assertIn("CVE ignore list not readable", err.getvalue())
+        self.assertEqual(self.run_calls, [])
+
+    def test_invalid_ignore_entries_give_a_notice(self):
+        self.ignore_file.write_text("CVE-2025-7000\nlinux\n")
+        _, out = self.run_main("--host", "web1")
+        self.assertIn("1 invalid entry skipped (linux)", out)
+        self.assertIn("Ignored CVEs (1", out)
+
+    def test_html_report_lists_ignored_cves(self):
+        self.ignore_file.write_text("CVE-2025-7000\n")
+        html_path = Path(self._tmp.name) / "report.html"
+        self.run_main("--host", "web1", "--html", str(html_path))
+        html = html_path.read_text()
+        self.assertIn("Ignored CVEs", html)
+        self.assertNotIn("<h3>Open vulnerabilities", html)
 
     def test_verbose_lists_unchecked_foreign_packages(self):
         _, out = self.run_main("--host", "web1", "--verbose")

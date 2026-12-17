@@ -6,6 +6,7 @@ import http.client
 import json
 import ssl
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -15,7 +16,11 @@ API_URL = "https://ubuntu.com/security/cves/{cve_id}.json"
 DEFAULT_CACHE_PATH = Path.home() / ".cache" / "aptfleet" / "cves.json"
 CACHE_TTL_SECONDS = 7 * 24 * 3600
 FETCH_TIMEOUT = 10
-MAX_WORKERS = 8
+MAX_WORKERS = 4  # the Ubuntu API rejects requests when too many arrive at once
+FETCH_ATTEMPTS = 3
+RETRY_DELAY = 1.0  # seconds before the second attempt, doubled for each further one
+RETRY_AFTER_MAX = 30.0
+RETRY_STATUS = {429, 500, 502, 503, 504}
 DESCRIPTION_MAX = 200
 SYSTEM_CA_FILE = Path("/etc/ssl/cert.pem")
 PRIORITY_ORDER = ["critical", "high", "medium", "low", "negligible"]
@@ -70,6 +75,35 @@ def fetch_cve(cve_id: str) -> CveInfo:
         return parse_cve_json(cve_id, json.load(resp))
 
 
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    """Seconds from a Retry-After header, if the server sent a usable one."""
+    try:
+        seconds = float(exc.headers.get("Retry-After", ""))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return min(max(seconds, 0.0), RETRY_AFTER_MAX)
+
+
+def fetch_with_retry(cve_id: str, fetch=fetch_cve, sleep=time.sleep) -> CveInfo:
+    """Repeats a fetch that hit a timeout, a network error or a busy server (429, 5xx).
+
+    Other HTTP errors (e.g. 404 for an unknown CVE) and broken answers fail at once."""
+    for attempt in range(FETCH_ATTEMPTS):
+        last = attempt == FETCH_ATTEMPTS - 1
+        delay = RETRY_DELAY * 2**attempt
+        try:
+            return fetch(cve_id)
+        except urllib.error.HTTPError as exc:
+            if last or exc.code not in RETRY_STATUS:
+                raise
+            delay = max(delay, _retry_after(exc) or 0.0)
+        except (OSError, http.client.HTTPException):
+            if last:
+                raise
+        sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _load_cache(path: Path) -> dict:
     try:
         data = json.loads(path.read_text())
@@ -93,6 +127,7 @@ def lookup_cves(
     cache_path: Path = DEFAULT_CACHE_PATH,
     fetch=fetch_cve,
     now: float | None = None,
+    sleep=time.sleep,
 ) -> tuple[dict[str, CveInfo], list[str]]:
     """Returns info for all IDs and the list of IDs whose lookup failed."""
     ids = sorted(set(cve_ids))
@@ -112,7 +147,7 @@ def lookup_cves(
 
     def safe_fetch(cve_id: str) -> CveInfo | None:
         try:
-            return fetch(cve_id)
+            return fetch_with_retry(cve_id, fetch, sleep)
         except (OSError, ValueError, http.client.HTTPException):
             return None
 

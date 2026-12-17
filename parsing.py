@@ -125,6 +125,9 @@ class OpenVuln:
     status: str
     kev: bool
     is_kernel: bool = False
+    # Kernel only: "reboot" (fixed kernel installed), "update" (fixed kernel in a pending
+    # update), "not_offered", "esm" or "none".
+    fix_state: str = ""
 
 
 @dataclass

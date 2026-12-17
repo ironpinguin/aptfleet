@@ -15,6 +15,8 @@ security information that matters for deciding what to patch first:
   update yet. Only CVEs on KEV or with priority `high`/`critical` are shown
   (source: Ubuntu OVAL data)
 - **Kernel:** outdated running kernels (reboot required) and superseded package versions
+- optionally an **ignore list:** CVEs you have accepted (e.g. kernel CVEs that Ubuntu
+  will not fix) are left out of the open vulnerabilities and only listed by number
 - optionally **new on KEV:** the CVEs most recently added to the KEV catalog
 
 It is agentless: hosts are only read, over one SSH session per host. The remote
@@ -60,7 +62,7 @@ sudo apt install ./aptfleet_1.0.1_all.deb
 | `/usr/lib/aptfleet/` | modules and `cron/aptfleet-mail.sh` |
 | `/etc/aptfleet/mail.env` | configuration of the mail wrapper (conffile, mode 0600) |
 | `/etc/cron.d/aptfleet` | cron job, **commented out** until `/etc/aptfleet/mail.env` is configured |
-| `/etc/aptfleet/` | optional `hosts.ini` and `ssh.conf` for checking hosts over SSH (see [Defaults](#3-defaults)) |
+| `/etc/aptfleet/` | optional `hosts.ini` and `ssh.conf` for checking hosts over SSH (see [Defaults](#3-defaults)), optional `ignore-cves.txt` (see [Ignoring CVEs](#ignoring-cves)) |
 
 Both files under `/etc` are conffiles: your changes survive package updates, and
 `apt purge aptfleet` removes them. The only dependencies are `python3` and `bash`.
@@ -121,6 +123,9 @@ Without `--user` and `--inventory`, aptfleet reads two files, the first one foun
 |---|---|
 | inventory | `~/.config/aptfleet/hosts.ini`, then `/etc/aptfleet/hosts.ini` |
 | SSH config | `~/.config/aptfleet/ssh.conf`, then `/etc/aptfleet/ssh.conf` |
+
+The [CVE ignore list](#ignoring-cves) `ignore-cves.txt` is looked up in the same two
+directories, in every mode (also with `--local` and `--user`).
 
 `~/.config` follows `$XDG_CONFIG_HOME` if set. A single call then checks all hosts:
 
@@ -206,12 +211,14 @@ aptfleet [options]
 | `--inventory PATH` | inventory file (see [Defaults](#3-defaults)) |
 | `--ssh-config PATH` | SSH config for `ssh -F` (see [Defaults](#3-defaults); otherwise `~/.ssh/config`) |
 | `--security-only` | show security updates only |
-| `--details` | show the new changelog entries of each update. Also fetches CVE details for open vulnerabilities |
+| `--details` | show the new changelog entries of each update. Also fetches CVE details for open vulnerabilities (not for kernel CVEs in a summary line) |
+| `--kernel-cves` | list every open kernel CVE instead of one summary line per host (see [Kernel vulnerabilities](#kernel-vulnerabilities)) |
 | `--package NAME` | only this binary package, repeatable |
 | `--no-refresh` | no `apt-get update` first, so no sudo needed. Shows per host how old the package lists are |
 | `--timeout SECONDS` | timeout per host (default 120) |
 | `--verbose` | show unparsable lines and packages not from Ubuntu (PPAs, third-party repositories) |
 | `--kev-recent [DAYS]` | list CVEs added to KEV in the last DAYS days (default 7) |
+| `--ignore-cves PATH` | CVE ignore list (see [Ignoring CVEs](#ignoring-cves)) |
 | `--html PATH` | also write the report as an HTML file (see [HTML report](#html-report)) |
 | `--no-progress` | no progress output on stderr (see below) |
 
@@ -262,7 +269,7 @@ db1   ERROR: ssh timeout after 120s
  SEC  libxml2     2.9.14+dfsg-1.3ubuntu3.1 → 2.9.14+dfsg-1.3ubuntu3.1+esm1       (changelog unavailable)
       docker-ce   5:28.0.4-1~ubuntu.24.04~noble → 5:28.1.1-1~ubuntu.24.04~noble
       tzdata      2025a-0ubuntu0.24.04 → 2025b-0ubuntu0.24.04.1
-   Open vulnerabilities (no fix available yet):
+   Open vulnerabilities:
       Package  Installed                 CVE                   Status
  KEV  libxml2  2.9.14+dfsg-1.3ubuntu3.1  CVE-2025-7000 (high)  no fix
 
@@ -275,10 +282,66 @@ Summary: 2 hosts, 5 updates, 3 security, 2 KEV fixes available, 1 open vulnerabi
 `KEV fix` is the number of updates that fix a KEV vulnerability. `not checked` means the
 vulnerability check was not possible for that host (the reason is in the host block).
 
+### Kernel vulnerabilities
+
+A running kernel can easily have hundreds of open CVEs. They are combined into one line
+per host that says how many go away with a newer kernel:
+
+```text
+   Open vulnerabilities:
+      Package         Installed    CVE                               Status
+      linux (kernel)  6.8.0-45.45  587 CVEs (12 critical, 575 high)  312 fixed in newer kernel (reboot), 275 without fix
+```
+
+| Part of the status | Meaning |
+|---|---|
+| `fixed in newer kernel (reboot)` | a kernel with the fix is already installed; a reboot is enough |
+| `fixed in newer kernel (update + reboot)` | for at least one of them the fixed kernel is in a pending update |
+| `fix only via ESM/Pro` | the fix needs an Ubuntu Pro subscription |
+| `fix not offered yet` | Ubuntu names a fix version, but the host has no kernel with it installed or pending |
+| `without fix` | no fix version known |
+
+Kernel CVEs on the KEV list always keep their own line. `--kernel-cves` lists all the
+others one by one as well, with their descriptions if `--details` is set; that means one
+request to `ubuntu.com` per CVE.
+
+### Ignoring CVEs
+
+Some open vulnerabilities never get a fix, for example kernel CVEs that Ubuntu does not
+plan to patch in a release. To keep them from cluttering every report, list them in
+`~/.config/aptfleet/ignore-cves.txt` or `/etc/aptfleet/ignore-cves.txt` (the first one
+found), or pass a file with `--ignore-cves PATH`:
+
+```text
+# One CVE ID per line; everything after '#' is a comment.
+CVE-2023-1111   # kernel, Ubuntu: won't fix in jammy
+CVE-2024-22222
+```
+
+The list applies to all hosts:
+
+- Ignored CVEs are removed from "Open vulnerabilities" and from the counts in the
+  overview and the summary.
+- They do not affect the exit code, even if they are on the KEV list. So an ignored CVE
+  no longer triggers a mail from `aptfleet-mail`.
+- The report (terminal and HTML) gets a section "Ignored CVEs" with the ignored CVEs that would
+  otherwise have been shown on at least one host, with a `KEV` mark where it applies:
+
+  ```text
+  Ignored CVEs (2, open but on the ignore list):
+    CVE-2023-1111, CVE-2024-22222 (KEV)
+  ```
+
+  Entries of the file that match nothing in this run are not listed.
+- Pending updates are not affected: an update that fixes an ignored CVE still names it.
+
+Invalid lines are skipped with a note in the report. If a file given with
+`--ignore-cves` cannot be read, aptfleet exits with code 2.
+
 ### HTML report
 
 `--html PATH` also writes the report as an HTML file. The terminal output stays the same.
-`--security-only`, `--details` and `--kev-recent` apply to the file as well.
+`--security-only`, `--details`, `--kev-recent`, `--kernel-cves` and `--ignore-cves` apply to the file as well.
 
 - a single file: CSS is embedded, no JavaScript, no external resources, so it can be
   mailed or archived
@@ -329,8 +392,8 @@ For cron jobs and monitoring:
 | Code | Meaning |
 |---|---|
 | `0` | nothing urgent: no security updates, no open KEV vulnerability |
-| `1` | security updates are pending **or** an open KEV vulnerability without a fix exists |
-| `2` | at least one host unreachable, or a usage/inventory error |
+| `1` | security updates are pending **or** an open KEV vulnerability without a fix exists (unless it is on the [ignore list](#ignoring-cves)) |
+| `2` | at least one host unreachable, or a usage/inventory/ignore list error |
 | `3` | check incomplete: KEV list or Ubuntu vulnerability data unavailable, or host data missing |
 
 If several apply, 2 wins over 3, and 3 over 1.
@@ -417,6 +480,9 @@ sudo cp /opt/aptfleet/cron/aptfleet.cron /etc/cron.d/aptfleet
 | `ubuntu.com/security/cves/<id>.json` | priority/description of single CVEs | `~/.cache/aptfleet/cves.json` | 7 days |
 | CISA KEV feed (JSON) | actively exploited CVEs | `~/.cache/aptfleet/kev.json` | 24 h |
 | Ubuntu OVAL (`security-metadata.canonical.com`) | open vulnerabilities per release | `~/.cache/aptfleet/oval-<codename>.json` | 24 h |
+
+The single-CVE lookups run with at most 4 requests at a time. A request that hits a
+timeout or a busy server (HTTP 429/5xx) is repeated up to two times after a pause.
 
 If a source is unreachable, an older cache is used and the report notes how old the data
 is. Without any cache, that part is missing and the exit code is 3. To clear the cache:
