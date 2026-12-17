@@ -211,7 +211,8 @@ aptfleet [options]
 | `--inventory PATH` | inventory file (see [Defaults](#3-defaults)) |
 | `--ssh-config PATH` | SSH config for `ssh -F` (see [Defaults](#3-defaults); otherwise `~/.ssh/config`) |
 | `--security-only` | show security updates only |
-| `--details` | show the new changelog entries of each update. Also fetches CVE details for open vulnerabilities |
+| `--details` | show the new changelog entries of each update. Also fetches CVE details for open vulnerabilities (not for kernel CVEs in a summary line) |
+| `--kernel-cves` | list every open kernel CVE instead of one summary line per host (see [Kernel vulnerabilities](#kernel-vulnerabilities)) |
 | `--package NAME` | only this binary package, repeatable |
 | `--no-refresh` | no `apt-get update` first, so no sudo needed. Shows per host how old the package lists are |
 | `--timeout SECONDS` | timeout per host (default 120) |
@@ -268,7 +269,7 @@ db1   ERROR: ssh timeout after 120s
  SEC  libxml2     2.9.14+dfsg-1.3ubuntu3.1 → 2.9.14+dfsg-1.3ubuntu3.1+esm1       (changelog unavailable)
       docker-ce   5:28.0.4-1~ubuntu.24.04~noble → 5:28.1.1-1~ubuntu.24.04~noble
       tzdata      2025a-0ubuntu0.24.04 → 2025b-0ubuntu0.24.04.1
-   Open vulnerabilities (no fix available yet):
+   Open vulnerabilities:
       Package  Installed                 CVE                   Status
  KEV  libxml2  2.9.14+dfsg-1.3ubuntu3.1  CVE-2025-7000 (high)  no fix
 
@@ -280,6 +281,29 @@ Summary: 2 hosts, 5 updates, 3 security, 2 KEV fixes available, 1 open vulnerabi
 `SEC` = security update, `KEV` = vulnerability on the CISA KEV list. In the overview,
 `KEV fix` is the number of updates that fix a KEV vulnerability. `not checked` means the
 vulnerability check was not possible for that host (the reason is in the host block).
+
+### Kernel vulnerabilities
+
+A running kernel can easily have hundreds of open CVEs. They are combined into one line
+per host that says how many go away with a newer kernel:
+
+```text
+   Open vulnerabilities:
+      Package         Installed    CVE                               Status
+      linux (kernel)  6.8.0-45.45  587 CVEs (12 critical, 575 high)  312 fixed in newer kernel (reboot), 275 without fix
+```
+
+| Part of the status | Meaning |
+|---|---|
+| `fixed in newer kernel (reboot)` | a kernel with the fix is already installed; a reboot is enough |
+| `fixed in newer kernel (update + reboot)` | for at least one of them the fixed kernel is in a pending update |
+| `fix only via ESM/Pro` | the fix needs an Ubuntu Pro subscription |
+| `fix not offered yet` | Ubuntu names a fix version, but the host has no kernel with it installed or pending |
+| `without fix` | no fix version known |
+
+Kernel CVEs on the KEV list always keep their own line. `--kernel-cves` lists all the
+others one by one as well, with their descriptions if `--details` is set; that means one
+request to `ubuntu.com` per CVE.
 
 ### Ignoring CVEs
 
@@ -317,7 +341,7 @@ Invalid lines are skipped with a note in the report. If a file given with
 ### HTML report
 
 `--html PATH` also writes the report as an HTML file. The terminal output stays the same.
-`--security-only`, `--details`, `--kev-recent` and `--ignore-cves` apply to the file as well.
+`--security-only`, `--details`, `--kev-recent`, `--kernel-cves` and `--ignore-cves` apply to the file as well.
 
 - a single file: CSS is embedded, no JavaScript, no external resources, so it can be
   mailed or archived
@@ -456,6 +480,9 @@ sudo cp /opt/aptfleet/cron/aptfleet.cron /etc/cron.d/aptfleet
 | `ubuntu.com/security/cves/<id>.json` | priority/description of single CVEs | `~/.cache/aptfleet/cves.json` | 7 days |
 | CISA KEV feed (JSON) | actively exploited CVEs | `~/.cache/aptfleet/kev.json` | 24 h |
 | Ubuntu OVAL (`security-metadata.canonical.com`) | open vulnerabilities per release | `~/.cache/aptfleet/oval-<codename>.json` | 24 h |
+
+The single-CVE lookups run with at most 4 requests at a time. A request that hits a
+timeout or a busy server (HTTP 429/5xx) is repeated up to two times after a pause.
 
 If a source is unreachable, an older cache is used and the report notes how old the data
 is. Without any cache, that part is missing and the exit code is 3. To clear the cache:

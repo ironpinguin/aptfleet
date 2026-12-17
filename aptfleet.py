@@ -17,7 +17,7 @@ import remote
 from kev import recent_entries
 from parsing import HostReport, build_host_report
 from progress import Progress
-from render import render_report
+from render import open_vuln_rows, render_report
 from render_html import render_html_report
 from vulns import find_open_vulns
 
@@ -138,6 +138,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--kev-recent", nargs="?", const=7, type=_positive_days, default=None,
                         metavar="DAYS",
                         help="show CVEs recently added to CISA KEV (default without value: 7 days)")
+    parser.add_argument("--kernel-cves", action="store_true",
+                        help="list every open kernel CVE instead of one summary line per host")
     parser.add_argument("--ignore-cves", type=Path, metavar="PATH",
                         help="file with CVE IDs to leave out of the open vulnerabilities, one per "
                         f"line, '#' starts a comment (default {IGNORE_CVES} if present)")
@@ -269,7 +271,13 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
 
     cve_ids = {cve for report in reports for p in report.packages for cve in p.cves}
     if args.details:
-        cve_ids |= {v.cve_id for report in reports for v in report.open_vulns}
+        # Kernel CVEs combined into a summary row show no details, so none are fetched.
+        cve_ids |= {
+            row.vuln.cve_id
+            for report in reports
+            for row in open_vuln_rows(report.open_vulns, args.kernel_cves)
+            if not row.summarized
+        }
     if cve_ids:
         progress.step(f"Fetching CVE info ({len(cve_ids)} CVEs)")
     cves, failed = lookup(cve_ids) if cve_ids else ({}, [])
@@ -290,6 +298,7 @@ def _run(args, inventory, run_all, lookup, kev_loader, oval_loader, today, stdou
         kev_recent=kev_recent,
         kev_recent_days=args.kev_recent if args.kev_recent is not None else 7,
         ignored_cves=ignore.sort_cve_ids(ignored_found),
+        kernel_cves=args.kernel_cves,
         notices=notices,
     )
     progress.close()

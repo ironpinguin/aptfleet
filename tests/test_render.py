@@ -156,7 +156,7 @@ class RenderReportTest(unittest.TestCase):
         out = render_report([self._open_vuln_report()], {})
         lines = out.splitlines()
         self.assertIn("1 update, 0 security, 2 open vulnerabilities", lines[0])
-        i = lines.index("   Open vulnerabilities (no fix available yet):")
+        i = lines.index("   Open vulnerabilities:")
         header = lines[i + 1]
         self.assertEqual(header.split(), ["Package", "Installed", "CVE", "Status"])
         self.assertTrue(lines[i + 2].startswith(" KEV  openssh-server"))
@@ -182,9 +182,9 @@ class RenderReportTest(unittest.TestCase):
         self.assertTrue(out.endswith("1 open vulnerability (0 KEV)"))
 
     @staticmethod
-    def _kernel(cve_id, prio="high", status="no fix", kev=False):
+    def _kernel(cve_id, prio="high", status="no fix", kev=False, fix_state="none"):
         return OpenVuln("linux", ["linux-image-6.8.0-149-generic"], "6.8.0-149.149", cve_id, prio, status, kev,
-                        is_kernel=True)
+                        is_kernel=True, fix_state=fix_state)
 
     @staticmethod
     def _pkg_vuln(cve_id="CVE-2025-49844"):
@@ -205,7 +205,7 @@ class RenderReportTest(unittest.TestCase):
         kernel_lines = [ln for ln in lines if "linux (kernel)" in ln]
         self.assertEqual(len(kernel_lines), 1)
         self.assertIn("3 CVEs (1 critical, 2 high)", kernel_lines[0])
-        self.assertTrue(kernel_lines[0].endswith("no fix – list with --details"))
+        self.assertTrue(kernel_lines[0].endswith("  3 without fix"))
         self.assertTrue(kernel_lines[0].startswith("      linux (kernel)"))
         for n in (1, 2, 3):
             self.assertNotIn(f"CVE-2026-000{n}", out)
@@ -227,26 +227,39 @@ class RenderReportTest(unittest.TestCase):
         r = self._kernel_report([self._kernel("CVE-2026-0001")])
         out = render_report([r], {})
         self.assertIn("CVE-2026-0001 (high)", out)
-        self.assertNotIn("list with --details", out)
+        self.assertNotIn("without fix", out)
 
-    def test_different_status_separate_groups(self):
-        later = "fix 6.8.0-150.150 not offered"
-        r = self._kernel_report([
-            self._kernel("CVE-2026-0001"), self._kernel("CVE-2026-0002"),
-            self._kernel("CVE-2026-0003", status=later), self._kernel("CVE-2026-0004", status=later),
+    def _mixed_kernel_report(self, first_state="reboot") -> HostReport:
+        return self._kernel_report([
+            self._kernel("CVE-2026-0001", fix_state=first_state), self._kernel("CVE-2026-0002", fix_state="reboot"),
+            self._kernel("CVE-2026-0003", fix_state="reboot"),
+            self._kernel("CVE-2026-0004", fix_state="esm"), self._kernel("CVE-2026-0005", fix_state="not_offered"),
+            self._kernel("CVE-2026-0006"), self._kernel("CVE-2026-0007"),
         ])
-        lines = [ln for ln in render_report([r], {}).splitlines() if "linux (kernel)" in ln]
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[0].endswith("no fix – list with --details"))
-        self.assertTrue(lines[1].endswith(f"{later} – list with --details"))
-        self.assertTrue(all("2 CVEs (2 high)" in ln for ln in lines))
 
-    def test_details_lists_all_kernel_vulns(self):
+    def test_one_kernel_line_per_host_counts_fix_states(self):
+        lines = [ln for ln in render_report([self._mixed_kernel_report()], {}).splitlines() if "linux (kernel)" in ln]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("7 CVEs (7 high)", lines[0])
+        self.assertTrue(lines[0].endswith(
+            "3 fixed in newer kernel (reboot), 1 fix only via ESM/Pro, 1 fix not offered yet, 2 without fix"
+        ))
+
+    def test_kernel_line_names_update_when_a_fix_is_still_pending(self):
+        out = render_report([self._mixed_kernel_report(first_state="update")], {})
+        self.assertIn("3 fixed in newer kernel (update + reboot)", out)
+
+    def test_details_keeps_the_kernel_summary(self):
         r = self._kernel_report([self._kernel("CVE-2026-0001", "critical"), self._kernel("CVE-2026-0002")])
-        out = render_report([r], {}, details=True)
+        out = render_report([r], {"CVE-2026-0001": CveInfo("CVE-2026-0001", "critical", "Kernel bug.")}, details=True)
+        self.assertIn("2 CVEs (1 critical, 1 high)", out)
+        self.assertNotIn("CVE-2026-0001", out)
+
+    def test_kernel_cves_lists_all_kernel_vulns(self):
+        r = self._kernel_report([self._kernel("CVE-2026-0001", "critical"), self._kernel("CVE-2026-0002")])
+        out = render_report([r], {}, kernel_cves=True)
         self.assertIn("CVE-2026-0001 (critical)", out)
         self.assertIn("CVE-2026-0002 (high)", out)
-        self.assertNotIn("list with --details", out)
         self.assertNotIn("2 CVEs", out)
 
     def test_summary_row_position_is_first_group_member(self):
@@ -254,7 +267,7 @@ class RenderReportTest(unittest.TestCase):
             self._kernel("CVE-2026-0001", "critical"), self._pkg_vuln(), self._kernel("CVE-2026-0002"),
         ])
         lines = render_report([r], {}).splitlines()
-        i = lines.index("   Open vulnerabilities (no fix available yet):")
+        i = lines.index("   Open vulnerabilities:")
         self.assertIn("linux (kernel)", lines[i + 2])
         self.assertIn("liblua5.1-0", lines[i + 3])
 

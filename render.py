@@ -131,24 +131,45 @@ class VulnRow(NamedTuple):
     summarized: bool
 
 
-def open_vuln_rows(vulns: list[OpenVuln], details: bool) -> list[VulnRow]:
-    """Turns the sorted vulnerability list into display rows; without details,
-    several kernel vulnerabilities with the same version and status are combined."""
-    groups: dict[tuple[str, str, str], list[OpenVuln]] = {}
-    if not details:
+def _kernel_fix_summary(group: list[OpenVuln]) -> str:
+    """E.g. '312 fixed in newer kernel (reboot), 275 without fix'."""
+    counts: dict[str, int] = {}
+    for v in group:
+        counts[v.fix_state] = counts.get(v.fix_state, 0) + 1
+    parts = []
+    newer = counts.get("reboot", 0) + counts.get("update", 0)
+    if newer:
+        step = "update + reboot" if counts.get("update") else "reboot"
+        parts.append(f"{newer} fixed in newer kernel ({step})")
+    for state, label in (("esm", "fix only via ESM/Pro"), ("not_offered", "fix not offered yet"),
+                         ("none", "without fix")):
+        if counts.get(state):
+            parts.append(f"{counts[state]} {label}")
+    other = len(group) - sum(counts.get(s, 0) for s in ("reboot", "update", "esm", "not_offered", "none"))
+    if other:
+        parts.append(f"{other} other")
+    return ", ".join(parts)
+
+
+def open_vuln_rows(vulns: list[OpenVuln], kernel_cves: bool = False) -> list[VulnRow]:
+    """Turns the sorted vulnerability list into display rows. Kernel vulnerabilities are
+    combined into one row per kernel unless `kernel_cves` is set; KEV entries always
+    stay on their own."""
+    groups: dict[tuple[str, str], list[OpenVuln]] = {}
+    if not kernel_cves:
         for v in vulns:
             if v.is_kernel and not v.kev:
-                groups.setdefault((v.source, v.installed_version, v.status), []).append(v)
+                groups.setdefault((v.source, v.installed_version), []).append(v)
     rows = []
-    emitted: set[tuple[str, str, str]] = set()
+    emitted: set[tuple[str, str]] = set()
     for v in vulns:
-        key = (v.source, v.installed_version, v.status)
+        key = (v.source, v.installed_version)
         group = groups.get(key) if v.is_kernel and not v.kev else None
         if group and len(group) >= 2:
             if key not in emitted:
                 emitted.add(key)
                 rows.append(VulnRow(v, f"{v.source} (kernel)", v.installed_version, _priority_summary(group),
-                                    f"{v.status} – list with --details", True))
+                                    _kernel_fix_summary(group), True))
             continue
         name = f"{v.source} (kernel)" if v.is_kernel else v.binaries[0]
         cve_text = f"{v.cve_id} ({v.priority})" if v.priority else v.cve_id
@@ -157,14 +178,15 @@ def open_vuln_rows(vulns: list[OpenVuln], details: bool) -> list[VulnRow]:
 
 
 def _open_vuln_lines(
-    report: HostReport, cves: dict[str, CveInfo], details: bool, kev: dict[str, KevEntry], color: bool
+    report: HostReport, cves: dict[str, CveInfo], details: bool, kev: dict[str, KevEntry], color: bool,
+    kernel_cves: bool,
 ) -> list[str]:
     # report.open_vulns is already sorted by vulns.find_open_vulns
-    rows = open_vuln_rows(report.open_vulns, details)
+    rows = open_vuln_rows(report.open_vulns, kernel_cves)
     name_width = max(len(VULN_HEADER[0]), *(len(r.name) for r in rows))
     version_width = max(len(VULN_HEADER[1]), *(len(r.version) for r in rows))
     cve_width = max(len(VULN_HEADER[2]), *(len(r.cve_text) for r in rows))
-    lines = ["   Open vulnerabilities (no fix available yet):", _column_header(VULN_HEADER, (name_width, version_width, cve_width), color)]
+    lines = ["   Open vulnerabilities:", _column_header(VULN_HEADER, (name_width, version_width, cve_width), color)]
     for v, name, version, cve_text, status, summarized in rows:
         tag = _c(" KEV", RED + BOLD, color) if v.kev else "    "
         line = f"{tag}  {name:<{name_width}}  {version:<{version_width}}  {cve_text:<{cve_width}}  {status}"
@@ -181,6 +203,7 @@ def _render_host(
     security_only: bool,
     color: bool,
     kev: dict[str, KevEntry],
+    kernel_cves: bool = False,
 ) -> list[str]:
     if report.error:
         return [_c(f"━━ {report.host} — ERROR: {report.error} ━━", RED + BOLD, color)]
@@ -209,7 +232,7 @@ def _render_host(
         if details:
             lines.extend(_details(pkg, cves, kev))
     if report.open_vulns:
-        lines.extend(_open_vuln_lines(report, cves, details, kev, color))
+        lines.extend(_open_vuln_lines(report, cves, details, kev, color, kernel_cves))
     return lines
 
 
@@ -361,6 +384,7 @@ def render_report(
     kev_recent_days: int = 7,
     notices: list[str] | None = None,
     ignored_cves: list[str] | None = None,
+    kernel_cves: bool = False,
 ) -> str:
     kev = kev or {}
     lines: list[str] = []
@@ -370,7 +394,7 @@ def render_report(
     for i, report in enumerate(reports):
         if i:
             lines.append("")
-        lines.extend(_render_host(report, cves, details, security_only, color, kev))
+        lines.extend(_render_host(report, cves, details, security_only, color, kev, kernel_cves))
         if verbose:
             lines.extend(f"  ? not parsed: {line}" for line in report.unparsed)
     lines.append("")

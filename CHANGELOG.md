@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CVE ignore list (`ignore-cves.txt` in the config directory, or `--ignore-cves PATH`):
   listed CVEs are left out of the open vulnerabilities, the counts and the exit code,
   and the report names them in a separate "Ignored CVEs" section.
+- `--kernel-cves` lists every open kernel CVE.
+
+### Changed
+- Open kernel CVEs are combined into one line per host, also with `--details`. The
+  line says how many are fixed by a newer kernel that is installed or pending, and how
+  many have no fix. KEV entries keep their own line.
+- `--details` no longer fetches descriptions for kernel CVEs in a summary line.
+- CVE lookups at the Ubuntu security API use 4 instead of 8 parallel requests and are
+  repeated after a timeout or an HTTP 429/5xx answer.
+- The section is now titled "Open vulnerabilities" (was "Open vulnerabilities (no fix
+  available yet)").
 
 ## [1.0.1] - 2026-12-17
 

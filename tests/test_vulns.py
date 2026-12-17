@@ -154,8 +154,8 @@ class FindOpenVulnsTest(unittest.TestCase):
         oval = {"CVE-K": cve("CVE-K", "high", kernels={"linux": "6.8.0-50.51"})}
         v = find_open_vulns(r, oval, set())
         self.assertEqual(
-            [(x.source, x.is_kernel, x.status) for x in v],
-            [("linux", True, "fix 6.8.0-50.51 not offered")],
+            [(x.source, x.is_kernel, x.status, x.fix_state) for x in v],
+            [("linux", True, "fix 6.8.0-50.51 installed, reboot needed", "reboot")],
         )
         self.assertEqual(v[0].binaries, ["linux-image-6.8.0-45-generic"])
         self.assertEqual(v[0].installed_version, "6.8.0-45.45")
@@ -171,8 +171,53 @@ class FindOpenVulnsTest(unittest.TestCase):
             "CVE-U": cve("CVE-U", "high", kernels={"linux": None}),
             "CVE-E": cve("CVE-E", "high", kernels={"linux": "6.8.0-99+esm1"}),
         }
-        st = {x.cve_id: x.status for x in find_open_vulns(r, oval, set())}
+        found = find_open_vulns(r, oval, set())
+        st = {x.cve_id: x.status for x in found}
         self.assertEqual(st, {"CVE-U": "no fix", "CVE-E": "fix only via ESM/Pro (6.8.0-99+esm1)"})
+        self.assertEqual({x.cve_id: x.fix_state for x in found}, {"CVE-U": "none", "CVE-E": "esm"})
+
+    def _running_45(self, upgrades=()):
+        return host(
+            [pkg("linux-image-6.8.0-45-generic", "6.8.0-45.45", "linux-signed")],
+            upgrades=upgrades,
+            kernel="6.8.0-45-generic",
+        )
+
+    def _kernel_state(self, r, fixed="6.8.0-50.51", name="linux"):
+        found = find_open_vulns(r, {"CVE-K": cve("CVE-K", "high", kernels={name: fixed})}, set())
+        return [(x.fix_state, x.status) for x in found]
+
+    def test_kernel_fix_without_newer_kernel_is_not_offered(self):
+        self.assertEqual(self._kernel_state(self._running_45()),
+                         [("not_offered", "fix 6.8.0-50.51 not offered")])
+
+    def test_kernel_fix_in_pending_update_of_the_same_source(self):
+        r = self._running_45([upgrade("linux-libc-dev", "linux", new="6.8.0-50.51")])
+        self.assertEqual(self._kernel_state(r),
+                         [("update", "fix 6.8.0-50.51 in pending update, then reboot")])
+        older = self._running_45([upgrade("linux-libc-dev", "linux", new="6.8.0-48.48")])
+        self.assertEqual(self._kernel_state(older)[0][0], "not_offered")
+
+    def test_kernel_fix_in_pending_meta_package_update(self):
+        for meta_version in ("6.8.0-50.51", "6.8.0.50.50", "6.8.0-51.52+1"):
+            r = self._running_45([upgrade("linux-image-generic", "linux-meta", new=meta_version)])
+            self.assertEqual(self._kernel_state(r)[0][0], "update", meta_version)
+        older = self._running_45([upgrade("linux-image-generic", "linux-meta", new="6.8.0.49.49")])
+        self.assertEqual(self._kernel_state(older)[0][0], "not_offered")
+
+    def test_kernel_meta_package_of_another_flavour_does_not_count(self):
+        r = self._running_45([upgrade("linux-image-generic-hwe-24.04", "linux-meta-hwe-6.11", new="6.11.0-50.51")])
+        self.assertEqual(self._kernel_state(r)[0][0], "not_offered")
+
+    def test_installed_newer_kernel_of_another_flavour_does_not_count(self):
+        r = host(
+            [
+                pkg("linux-image-6.8.0-45-generic", "6.8.0-45.45", "linux-signed"),
+                pkg("linux-image-6.11.0-50-generic", "6.11.0-50.51", "linux-signed-hwe-6.11"),
+            ],
+            kernel="6.8.0-45-generic",
+        )
+        self.assertEqual(self._kernel_state(r)[0][0], "not_offered")
 
     def test_kernel_not_covered_by_pending_update(self):
         r = host(

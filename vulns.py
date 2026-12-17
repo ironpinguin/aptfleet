@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from cve_info import priority_rank
 from debversion import compare_versions
 from oval import OvalCve
@@ -77,6 +79,57 @@ def _package_vulns(
     return result
 
 
+_KERNEL_ABI = re.compile(r"(\d+)\.(\d+)\.(\d+)[-.](\d+)")
+
+
+def _kernel_abi(version: str) -> tuple[int, ...] | None:
+    """`6.8.0-50.51` and the meta package form `5.15.0.125.124` -> (6, 8, 0, 50)."""
+    match = _KERNEL_ABI.match(version.split(":", 1)[-1])
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+class _NewerKernels:
+    """Kernels of one flavour that the host would run after a reboot or after its updates."""
+
+    def __init__(self, report: HostReport, name: str):
+        meta = "linux-meta" + name[len("linux"):]
+        self.installed = [
+            p.source_version
+            for p in report.installed
+            if p.binary.startswith("linux-image-") and kernel_source_name(p.source) == name
+        ]
+        self.pending: list[str] = []
+        self.pending_abis: list[tuple[int, ...]] = []
+        for p in report.packages:
+            if kernel_source_name(p.source) == name:
+                self.pending.append(p.upgrade.new_version)
+            elif p.source == meta:
+                # The meta package pulls in the new image; its version only carries the ABI.
+                abi = _kernel_abi(p.upgrade.new_version)
+                if abi:
+                    self.pending_abis.append(abi)
+
+    def fix_state(self, fixed: str | None) -> str:
+        if fixed is None:
+            return "none"
+        if "esm" in fixed:
+            return "esm"
+        if any(compare_versions(v, fixed) >= 0 for v in self.installed):
+            return "reboot"
+        fixed_abi = _kernel_abi(fixed)
+        if any(compare_versions(v, fixed) >= 0 for v in self.pending) or (
+            fixed_abi is not None and any(abi >= fixed_abi for abi in self.pending_abis)
+        ):
+            return "update"
+        return "not_offered"
+
+
+_KERNEL_STATUS = {
+    "reboot": "fix {fixed} installed, reboot needed",
+    "update": "fix {fixed} in pending update, then reboot",
+}
+
+
 def _kernel_vulns(
     report: HostReport, relevant: list[OvalCve], kev_ids: set[str]
 ) -> list[OpenVuln]:
@@ -84,6 +137,7 @@ def _kernel_vulns(
     if image is None:
         return []
     name = kernel_source_name(image.source)
+    newer = _NewerKernels(report, name)
     result: list[OpenVuln] = []
     for cve in relevant:
         if name not in cve.kernels:
@@ -91,6 +145,8 @@ def _kernel_vulns(
         fixed = cve.kernels[name]
         if fixed is not None and compare_versions(image.source_version, fixed) >= 0:
             continue
+        state = newer.fix_state(fixed)
+        status = _KERNEL_STATUS[state].format(fixed=fixed) if state in _KERNEL_STATUS else _status_for_fix(fixed)
         result.append(
             OpenVuln(
                 source=name,
@@ -98,9 +154,10 @@ def _kernel_vulns(
                 installed_version=image.source_version,
                 cve_id=cve.cve_id,
                 priority=cve.priority,
-                status=_status_for_fix(fixed),
+                status=status,
                 kev=cve.cve_id in kev_ids,
                 is_kernel=True,
+                fix_state=state,
             )
         )
     return result
